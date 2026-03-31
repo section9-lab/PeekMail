@@ -2,7 +2,9 @@ import { mount } from "svelte";
 import Overlay from "../components/Overlay.svelte";
 import Options from "../components/Options.svelte";
 import { language } from "../storage";
-import { createAImail } from "./core";
+import { createAImail, optimizeReply } from "./core";
+import { GMAIL_SELECTORS } from "./selectors";
+
 // Content scripts
 // https://developer.chrome.com/docs/extensions/mv3/content_scripts/
 
@@ -28,22 +30,157 @@ function setupUrlChangeListener() {
     // 如果 gmailID 为空打印信息
     if (currentMailID === undefined) {
       console.log("gmailID is empty");
-      removeExistingButton();
+      removeExistingButtons();
       return;
     } else if (currentMailID !== lastMailId) {
       console.log("URL changed \ncid:" + currentMailID + " lid:" + lastMailId);
       // 移除现有按钮
       // 创建按钮
-      createButton();
+      createButtons();
       lastMailId = currentMailID; // 更新 lastUrl
     } else {
       // 检查按钮是否存在
       if (!document.querySelector(".Peek-mail-btn")) {
         console.log("Button not found");
-        createButton();
+        createButtons();
       }
     }
   }, 1000);
+}
+
+/**
+ * Find the Send button in the reply compose card.
+ * Uses multiple strategies for robustness.
+ */
+function findSendButton(): HTMLElement | null {
+    // Strategy 1: data-tooltip attribute
+    const sendTooltip = document.evaluate(
+        GMAIL_SELECTORS.SEND_TOOLTIP,
+        document,
+        null,
+        XPathResult.FIRST_ORDERED_NODE_TYPE,
+        null
+    ).singleNodeValue as HTMLElement | null;
+    if (sendTooltip) return sendTooltip;
+
+    // Strategy 2: Dynamic ID pattern (e.g., //*[@id=":mx"]/div[2])
+    const sendDynamic = document.evaluate(
+        GMAIL_SELECTORS.SEND_BUTTON,
+        document,
+        null,
+        XPathResult.FIRST_ORDERED_NODE_TYPE,
+        null
+    ).singleNodeValue as HTMLElement | null;
+    if (sendDynamic) return sendDynamic;
+
+    return null;
+}
+
+/**
+ * Find the Formatting options button in the reply compose card.
+ * Uses multiple strategies for robustness.
+ */
+function findFormattingButton(): HTMLElement | null {
+    // Strategy 1: aria-label attribute (most stable)
+    const formattingAria = document.evaluate(
+        GMAIL_SELECTORS.FORMATTING_ARIA,
+        document,
+        null,
+        XPathResult.FIRST_ORDERED_NODE_TYPE,
+        null
+    ).singleNodeValue as HTMLElement | null;
+    if (formattingAria) return formattingAria;
+
+    // Strategy 2: Dynamic ID pattern (e.g., //*[@id=":pb"]/div)
+    const formattingDynamic = document.evaluate(
+        GMAIL_SELECTORS.FORMATTING_OPTIONS,
+        document,
+        null,
+        XPathResult.FIRST_ORDERED_NODE_TYPE,
+        null
+    ).singleNodeValue as HTMLElement | null;
+    if (formattingDynamic) return formattingDynamic;
+
+    return null;
+}
+
+/**
+ * Create the AI optimize button for the reply compose card.
+ * Injects it between the Send button and Formatting options button.
+ */
+function createReplyOptimizeButton(): void {
+    if (document.querySelector(".Peek-mail-optimize-btn")) return;
+
+    const sendBtn = findSendButton();
+    const formattingBtn = findFormattingButton();
+
+    if (!sendBtn || !formattingBtn) {
+        console.log("Send or Formatting button not found in reply card");
+        return;
+    }
+
+    // Create SVG icon
+    const icon = document.createElement("img");
+    icon.src = chrome.runtime.getURL("src/assets/sparkles.svg");
+    icon.style.width = "18px";
+    icon.style.height = "18px";
+    icon.style.verticalAlign = "middle";
+
+    // Create button
+    const button = document.createElement("button");
+    button.className = "Peek-mail-optimize-btn";
+    button.appendChild(icon);
+    button.title = "AI 优化回复";
+    button.onclick = optimizeReply;
+    Object.assign(button.style, {
+        background: "none",
+        border: "none",
+        cursor: "pointer",
+        padding: "6px 8px",
+        borderRadius: "4px",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        margin: "0 2px",
+    });
+    button.onmouseenter = () => {
+        button.style.backgroundColor = "rgba(0,0,0,0.06)";
+    };
+    button.onmouseleave = () => {
+        button.style.backgroundColor = "transparent";
+    };
+
+    // Find common parent container (usually a <td> or <div>)
+    let sendParent = sendBtn.parentElement;
+    let formatParent = formattingBtn.parentElement;
+
+    // Walk up to find common parent
+    while (sendParent && sendParent !== formatParent) {
+        sendParent = sendParent.parentElement;
+    }
+
+    if (sendParent) {
+        // Find the position of sendBtn's parent and insert after it
+        const allChildren = Array.from(sendParent.children);
+        const sendIndex = allChildren.indexOf(sendBtn.parentElement || sendBtn);
+        const formatIndex = allChildren.indexOf(formattingBtn.parentElement || formattingBtn);
+
+        if (sendIndex >= 0 && formatIndex >= 0 && sendIndex < formatIndex) {
+            // Insert between send and formatting
+            sendParent.insertBefore(button, allChildren[formatIndex]);
+            console.log("AI optimize button inserted between Send and Formatting");
+        } else {
+            // Fallback: insert before formatting button
+            const insertTarget = formattingBtn.parentElement || formattingBtn;
+            insertTarget.parentElement?.insertBefore(button, insertTarget);
+            console.log("AI optimize button inserted before Formatting");
+        }
+    } else {
+        // Fallback: insert before formatting button
+        const insertTarget = formattingBtn.parentElement || formattingBtn;
+        insertTarget.parentElement?.insertBefore(button, insertTarget);
+        console.log("AI optimize button inserted (fallback)");
+    }
 }
 
 // 创建并添加按钮
@@ -72,19 +209,19 @@ function createButton() {
     button.onclick = createAImail;
     button.className = "Peek-mail-btn";
 
-    button.style = `
-  background-image: linear-gradient(to top right, rgb(239, 68, 68), rgb(128, 32, 219));
-  color: white;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 0.875rem;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.2);
-  margin-right: 8px;
-  padding: 8px 14px;
-    `;
+    Object.assign(button.style, {
+        backgroundImage: "linear-gradient(to top right, rgb(239, 68, 68), rgb(128, 32, 219))",
+        color: "white",
+        border: "none",
+        borderRadius: "6px",
+        cursor: "pointer",
+        fontSize: "0.875rem",
+        boxShadow: "0 2px 4px rgba(0,0,0,0.2)",
+        marginRight: "8px",
+        padding: "8px 14px",
+    });
 
-    const buttonXpath = '//*[@id=":1"]/div/div[position()=1 or position()=2]/div/div[2]/div[1]/div/div[1]/div/span[1]';
+    const buttonXpath = GMAIL_SELECTORS.BUTTON_CONTAINER;
 
     // 查找目标元素并插入按钮
     try {
@@ -125,11 +262,23 @@ function createButton() {
   }
 }
 
+/**
+ * Create all buttons (summary + optimize)
+ */
+function createButtons(): void {
+    createButton();
+    createReplyOptimizeButton();
+}
+
 // 移除现有按钮
-function removeExistingButton() {
-  const existingButton = document.querySelector(".Peek-mail-btn");
-  if (existingButton) {
-    existingButton.remove();
+function removeExistingButtons() {
+  const summaryBtn = document.querySelector(".Peek-mail-btn");
+  if (summaryBtn) {
+    summaryBtn.remove();
+  }
+  const optimizeBtn = document.querySelector(".Peek-mail-optimize-btn");
+  if (optimizeBtn) {
+    optimizeBtn.remove();
   }
 }
 
